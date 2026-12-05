@@ -65,10 +65,22 @@ impl DedupResult {
 
 /// Exact duplicates after [`normalize`].
 pub fn exact<S: AsRef<str> + Sync>(texts: &[S]) -> DedupResult {
-    let hashes: Vec<u64> = texts
-        .par_iter()
-        .map(|t| xxh3_64(normalize(t.as_ref()).as_bytes()))
-        .collect();
+    exact_from_hashes(&exact_hashes(texts))
+}
+
+/// Hash of the [`normalize`]d text, as used by [`exact`].
+pub fn exact_hash(text: &str) -> u64 {
+    xxh3_64(normalize(text).as_bytes())
+}
+
+/// [`exact_hash`] of every text, in parallel.
+pub fn exact_hashes<S: AsRef<str> + Sync>(texts: &[S]) -> Vec<u64> {
+    texts.par_iter().map(|t| exact_hash(t.as_ref())).collect()
+}
+
+/// [`exact`] from precomputed hashes, so a caller can hash a file in
+/// batches and keep only 8 bytes per record.
+pub fn exact_from_hashes(hashes: &[u64]) -> DedupResult {
     let mut first: HashMap<u64, usize> = HashMap::with_capacity(hashes.len());
     let cluster = hashes
         .iter()
@@ -188,6 +200,14 @@ impl MinHasher {
             })
             .collect()
     }
+
+    /// [`signature`](Self::signature) of every text, in parallel.
+    pub fn signatures<S: AsRef<str> + Sync>(&self, texts: &[S]) -> Vec<Vec<u64>> {
+        texts
+            .par_iter()
+            .map(|t| self.signature(t.as_ref()))
+            .collect()
+    }
 }
 
 /// Estimated Jaccard similarity of two signatures.
@@ -256,14 +276,63 @@ impl UnionFind {
     }
 }
 
+/// Buckets with more distinct signatures than this fall back to comparing
+/// each member with the first and previous one, to stay linear. Below it,
+/// every pair is compared.
+const ALL_PAIRS_MAX: usize = 256;
+
+fn hash_u64s(values: &[u64]) -> u64 {
+    let bytes: Vec<u8> = values.iter().flat_map(|v| v.to_le_bytes()).collect();
+    xxh3_64(&bytes)
+}
+
+/// Candidate pairs within one LSH bucket.
+///
+/// Members with identical signatures are paired with the first of them.
+/// The distinct signatures are then compared pairwise. Similarity isn't
+/// transitive, so comparing only neighbours misses pairs: with members
+/// `[a, b, a', c]` where only `b ~ c`, a first/previous scheme never
+/// compares `b` with `c`.
+fn bucket_pairs(members: &[usize], sig_hash: &[u64], out: &mut Vec<(usize, usize)>) {
+    let mut first_with_sig: HashMap<u64, usize> = HashMap::new();
+    let mut reps = Vec::new();
+    for &m in members {
+        match first_with_sig.entry(sig_hash[m]) {
+            std::collections::hash_map::Entry::Occupied(e) => out.push((*e.get(), m)),
+            std::collections::hash_map::Entry::Vacant(e) => {
+                e.insert(m);
+                reps.push(m);
+            }
+        }
+    }
+    if reps.len() <= ALL_PAIRS_MAX {
+        for k in 1..reps.len() {
+            for j in 0..k {
+                out.push((reps[j], reps[k]));
+            }
+        }
+    } else {
+        for k in 1..reps.len() {
+            out.push((reps[0], reps[k]));
+            if k > 1 {
+                out.push((reps[k - 1], reps[k]));
+            }
+        }
+    }
+}
+
 /// Near-duplicate detection with MinHash + LSH.
 pub fn near<S: AsRef<str> + Sync>(texts: &[S], opts: &NearOptions) -> DedupResult {
     let hasher = MinHasher::new(opts.num_perm, opts.shingle, opts.seed);
-    let sigs: Vec<Vec<u64>> = texts
-        .par_iter()
-        .map(|t| hasher.signature(t.as_ref()))
-        .collect();
+    near_from_signatures(&hasher.signatures(texts), opts)
+}
+
+/// [`near`] from precomputed signatures (from a [`MinHasher`] built with
+/// the same `num_perm`, shingle and seed as `opts`), so a caller can
+/// sign a file in batches and keep only the signatures in memory.
+pub fn near_from_signatures(sigs: &[Vec<u64>], opts: &NearOptions) -> DedupResult {
     let (bands, rows) = optimal_bands(opts.threshold, opts.num_perm);
+    let sig_hash: Vec<u64> = sigs.par_iter().map(|s| hash_u64s(s)).collect();
 
     // Candidate pairs from each band, computed in parallel.
     let pairs: Vec<(usize, usize)> = (0..bands)
@@ -271,32 +340,26 @@ pub fn near<S: AsRef<str> + Sync>(texts: &[S], opts: &NearOptions) -> DedupResul
         .flat_map_iter(|band| {
             let mut buckets: HashMap<u64, Vec<usize>> = HashMap::new();
             for (i, sig) in sigs.iter().enumerate() {
-                let slice = &sig[band * rows..(band + 1) * rows];
-                let bytes: Vec<u8> = slice.iter().flat_map(|v| v.to_le_bytes()).collect();
-                buckets.entry(xxh3_64(&bytes)).or_default().push(i);
+                buckets
+                    .entry(hash_u64s(&sig[band * rows..(band + 1) * rows]))
+                    .or_default()
+                    .push(i);
             }
             let mut out = Vec::new();
             for members in buckets.into_values().filter(|m| m.len() > 1) {
-                // Compare each member with the bucket's first and previous
-                // member: linear in bucket size, and union-find links the rest.
-                for k in 1..members.len() {
-                    out.push((members[0], members[k]));
-                    if k > 1 {
-                        out.push((members[k - 1], members[k]));
-                    }
-                }
+                bucket_pairs(&members, &sig_hash, &mut out);
             }
             out
         })
         .collect();
 
-    let mut uf = UnionFind((0..texts.len()).collect());
+    let mut uf = UnionFind((0..sigs.len()).collect());
     for (a, b) in pairs {
         if uf.find(a) != uf.find(b) && similarity(&sigs[a], &sigs[b]) >= opts.threshold {
             uf.union(a, b);
         }
     }
-    let cluster = (0..texts.len()).map(|i| uf.find(i)).collect();
+    let cluster = (0..sigs.len()).map(|i| uf.find(i)).collect();
     DedupResult::from_roots(cluster)
 }
 
@@ -387,6 +450,24 @@ mod tests {
             (0.6..0.9).contains(&t),
             "bands {b} rows {r} -> threshold {t}"
         );
+    }
+
+    /// Found by proptest: the exact duplicate at index 2 sat between `b`
+    /// and `c` in every shared bucket, so `b ~ c` was never compared.
+    #[test]
+    fn similar_pair_behind_an_exact_duplicate_is_merged() {
+        let texts = [
+            "on on cat dog",
+            "the the a on on",
+            "on on cat dog",
+            "on on the a",
+        ];
+        let opts = NearOptions {
+            threshold: 0.3,
+            shingle: Shingle::Words(2),
+            ..NearOptions::default()
+        };
+        assert_eq!(near(&texts, &opts).cluster, vec![0, 1, 0, 1]);
     }
 
     #[test]
