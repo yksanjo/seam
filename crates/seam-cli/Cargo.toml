@@ -1,0 +1,24 @@
+[package]
+name = "seam-cli"
+description = "Command-line interface for seam"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[[bin]]
+name = "seam"
+path = "src/main.rs"
+
+[dependencies]
+seam-core.workspace = true
+anyhow.workspace = true
+clap.workspace = true
+serde_json.workspace = true
+
+[dev-dependencies]
+serde_json.workspace = true
+
+[target."cfg(unix)".dependencies]
+libc = "0.2"

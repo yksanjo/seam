@@ -1,0 +1,27 @@
+[workspace]
+resolver = "2"
+members = ["crates/seam-core", "crates/seam-cli", "crates/seam-py"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+license = "MIT OR Apache-2.0"
+repository = "https://github.com/yksanjo/seam"
+rust-version = "1.80"
+
+[workspace.dependencies]
+seam-core = { path = "crates/seam-core" }
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+jsonschema = { version = "0.64", default-features = false }
+pyo3 = { version = "0.30", features = ["extension-module", "abi3-py39"] }
+rayon = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+thiserror = "2"
+tiktoken-rs = "0.12"
+xxhash-rust = { version = "0.8", features = ["xxh3"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1

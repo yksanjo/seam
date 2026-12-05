@@ -1,0 +1,17 @@
+[package]
+name = "seam-core"
+description = "Dataset hygiene for LLM pipelines: JSONL validation, exact and near-duplicate removal, token stats"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+jsonschema.workspace = true
+rayon.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tiktoken-rs.workspace = true
+xxhash-rust.workspace = true

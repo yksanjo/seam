@@ -1,0 +1,8 @@
+{"messages":[{"role":"user","content":"How do I reverse a list in Python?"},{"role":"assistant","content":"Use slicing with a negative step: items[::-1] returns a reversed copy, while items.reverse() reverses the list in place and returns None."}]}
+{"messages":[{"role":"user","content":"What is the capital of France?"},{"role":"assistant","content":"The capital of France is Paris."}]}
+{"messages":[{"role":"user","content":"how do i reverse a list in python"},{"role":"assistant","content":"Use slicing with a negative step: items[::-1] returns a reversed copy, while items.reverse() reverses the list in place and returns None!"}]}
+{"messages":[{"role":"user","content":"How can I reverse a list in Python?"},{"role":"assistant","content":"Use slicing with a negative step: items[::-1] returns a reversed copy, while items.reverse() reverses the list in place and returns None."}]}
+{"messages":[{"role":"bot","content":"Hello there"},{"role":"assistant","content":""}]}
+{"messages":[{"role":"user","content":"Explain recursion briefly."},{"role":"assistant","content":"Recursion is when a function solves a problem by calling itself on smaller instances of the same problem until it reaches a base case."}]}
+{"messages": [{"role":"user","content":"broken
+{"prompt":"Summarize this article.","completion":"It argues that data quality matters more than model size."}
