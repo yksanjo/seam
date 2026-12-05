@@ -1,0 +1,7 @@
+# Seeds for failure cases proptest has generated in the past. It is
+# automatically read and these particular cases re-run before any
+# novel cases are generated.
+#
+# It is recommended to check this file in to source control so that
+# everyone who runs the test benefits from these saved cases.
+cc f22f7717eb5201dfcb475099e2b6f2c92cd57b5bafdb327638aca38d033b289b # shrinks to ts = ["on on cat dog ", "the the a on on ", "on on cat dog ", "on on the a "], threshold = 0.3
