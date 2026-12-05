@@ -37,6 +37,8 @@ On a 2-core cloud VM (`python bench/bench.py`):
 
 Both runs find the same results: seam caught 99.9% of planted one-word-edit duplicates (datasketch removed 1,998, seam 1,997), and both validators flagged exactly the same 1,932 invalid records. The seam validation time includes `json.dumps` of every record on the Python side. More cores make the gap bigger, since seam parallelises and the Python tools don't.
 
+**Memory.** `seam dedup` reads a file twice in 8 MB batches and keeps only a signature (near) or an 8-byte hash (exact) per record, so memory grows with the record count, not the file size. On a 251 MB file of 220,000 records (`/usr/bin/time -l`, Apple Silicon), peak RSS went from 1,186 MB to 92 MB for exact dedup and from 1,580 MB to 460 MB for near dedup, with identical output and the same speed. Piped input (`/dev/stdin`) can't be read twice, so it's still deduplicated in memory. Set `SEAM_BATCH_BYTES` to change the batch size.
+
 ## Features
 
 **Validation**: any JSON Schema (draft 2020-12 and earlier), every line checked in parallel, errors reported as `file:line: /json/pointer: message`. Malformed JSON lines are reported, never crash the run. `seam validate` exits non-zero on failure, so it drops straight into CI.

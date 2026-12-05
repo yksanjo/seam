@@ -132,3 +132,38 @@ proptest! {
         prop_assert_eq!(again.removed(), 0, "kept set still had duplicates: {:?}", once);
     }
 }
+
+proptest! {
+    /// Reading a file in batches yields exactly what parsing it whole does,
+    /// line numbers included, for any batch size.
+    #[test]
+    fn batched_read_matches_whole_file(
+        lines in prop::collection::vec(prop::sample::select(vec!["{\"a\":1}", "", "  ", "{bad", "{\"text\":\"x y\"}", "[1,2]"]), 0..60),
+        crlf in any::<bool>(),
+        batch in 1usize..200,
+    ) {
+        let content = lines.join(if crlf { "\r\n" } else { "\n" });
+        let path = std::env::temp_dir().join(format!("seam-batch-{}-{batch}.jsonl", std::process::id()));
+        std::fs::write(&path, &content).unwrap();
+        let mut got = Vec::new();
+        seam_data_core::jsonl::for_each_batch(&path, batch, |recs| {
+            got.extend(recs.into_iter().map(|r| (r.line, r.raw, r.value.is_ok())));
+            Ok(())
+        }).unwrap();
+        let mut lines_seen = Vec::new();
+        seam_data_core::jsonl::for_each_line(&path, |n, l| {
+            lines_seen.push((n, l.to_string()));
+            Ok(())
+        }).unwrap();
+        std::fs::remove_file(&path).ok();
+        let want: Vec<_> = seam_data_core::jsonl::parse_str(&content)
+            .into_iter()
+            .map(|r| (r.line, r.raw, r.value.is_ok()))
+            .collect();
+        prop_assert_eq!(&got, &want);
+        // for_each_line sees every line with the same numbering.
+        for (line, raw, _) in &want {
+            prop_assert_eq!(&lines_seen[line - 1].1, raw);
+        }
+    }
+}

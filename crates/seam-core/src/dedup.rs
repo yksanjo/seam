@@ -65,10 +65,22 @@ impl DedupResult {
 
 /// Exact duplicates after [`normalize`].
 pub fn exact<S: AsRef<str> + Sync>(texts: &[S]) -> DedupResult {
-    let hashes: Vec<u64> = texts
-        .par_iter()
-        .map(|t| xxh3_64(normalize(t.as_ref()).as_bytes()))
-        .collect();
+    exact_from_hashes(&exact_hashes(texts))
+}
+
+/// Hash of the [`normalize`]d text, as used by [`exact`].
+pub fn exact_hash(text: &str) -> u64 {
+    xxh3_64(normalize(text).as_bytes())
+}
+
+/// [`exact_hash`] of every text, in parallel.
+pub fn exact_hashes<S: AsRef<str> + Sync>(texts: &[S]) -> Vec<u64> {
+    texts.par_iter().map(|t| exact_hash(t.as_ref())).collect()
+}
+
+/// [`exact`] from precomputed hashes, so a caller can hash a file in
+/// batches and keep only 8 bytes per record.
+pub fn exact_from_hashes(hashes: &[u64]) -> DedupResult {
     let mut first: HashMap<u64, usize> = HashMap::with_capacity(hashes.len());
     let cluster = hashes
         .iter()
@@ -188,6 +200,14 @@ impl MinHasher {
             })
             .collect()
     }
+
+    /// [`signature`](Self::signature) of every text, in parallel.
+    pub fn signatures<S: AsRef<str> + Sync>(&self, texts: &[S]) -> Vec<Vec<u64>> {
+        texts
+            .par_iter()
+            .map(|t| self.signature(t.as_ref()))
+            .collect()
+    }
 }
 
 /// Estimated Jaccard similarity of two signatures.
@@ -304,10 +324,13 @@ fn bucket_pairs(members: &[usize], sig_hash: &[u64], out: &mut Vec<(usize, usize
 /// Near-duplicate detection with MinHash + LSH.
 pub fn near<S: AsRef<str> + Sync>(texts: &[S], opts: &NearOptions) -> DedupResult {
     let hasher = MinHasher::new(opts.num_perm, opts.shingle, opts.seed);
-    let sigs: Vec<Vec<u64>> = texts
-        .par_iter()
-        .map(|t| hasher.signature(t.as_ref()))
-        .collect();
+    near_from_signatures(&hasher.signatures(texts), opts)
+}
+
+/// [`near`] from precomputed signatures (from a [`MinHasher`] built with
+/// the same `num_perm`, shingle and seed as `opts`), so a caller can
+/// sign a file in batches and keep only the signatures in memory.
+pub fn near_from_signatures(sigs: &[Vec<u64>], opts: &NearOptions) -> DedupResult {
     let (bands, rows) = optimal_bands(opts.threshold, opts.num_perm);
     let sig_hash: Vec<u64> = sigs.par_iter().map(|s| hash_u64s(s)).collect();
 
@@ -330,13 +353,13 @@ pub fn near<S: AsRef<str> + Sync>(texts: &[S], opts: &NearOptions) -> DedupResul
         })
         .collect();
 
-    let mut uf = UnionFind((0..texts.len()).collect());
+    let mut uf = UnionFind((0..sigs.len()).collect());
     for (a, b) in pairs {
         if uf.find(a) != uf.find(b) && similarity(&sigs[a], &sigs[b]) >= opts.threshold {
             uf.union(a, b);
         }
     }
-    let cluster = (0..texts.len()).map(|i| uf.find(i)).collect();
+    let cluster = (0..sigs.len()).map(|i| uf.find(i)).collect();
     DedupResult::from_roots(cluster)
 }
 
