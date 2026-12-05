@@ -1,4 +1,4 @@
-//! # seam-core
+//! # seam-data-core
 //!
 //! Dataset hygiene for LLM pipelines, the glue work that sits between
 //! "we have data" and "we can train, fine-tune or evaluate on it":

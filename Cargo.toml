@@ -10,7 +10,7 @@ repository = "https://github.com/yksanjo/seam"
 rust-version = "1.80"
 
 [workspace.dependencies]
-seam-core = { path = "crates/seam-core" }
+seam-core = { path = "crates/seam-core", version = "0.1.0", package = "seam-data-core" }
 anyhow = "1"
 clap = { version = "4", features = ["derive"] }
 jsonschema = { version = "0.64", default-features = false }

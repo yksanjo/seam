@@ -1,11 +1,14 @@
 [package]
-name = "seam-cli"
+name = "seam-data"
 description = "Command-line interface for seam"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
+readme = "../../README.md"
+keywords = ["llm","jsonl","dedup","dataset","minhash"]
+categories = ["text-processing","command-line-utilities"]
 
 [[bin]]
 name = "seam"
