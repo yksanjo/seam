@@ -198,6 +198,33 @@ fn validate(
     Ok(())
 }
 
+/// Default batch size for streaming dedup. `SEAM_BATCH_BYTES` overrides it.
+const BATCH_BYTES: usize = 8 << 20;
+
+fn batch_bytes() -> usize {
+    std::env::var("SEAM_BATCH_BYTES")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(BATCH_BYTES)
+}
+
+/// The text dedup compares for a record. Records missing the field get a
+/// unique placeholder so they're kept.
+fn dedup_text(r: &Record, field: &str) -> String {
+    r.value
+        .as_ref()
+        .ok()
+        .and_then(|v| jsonl::get_text(v, field))
+        .unwrap_or_else(|| format!("\u{0}missing:{}", r.line))
+}
+
+struct DedupStats {
+    usable: usize,
+    removed: usize,
+    missing: usize,
+    malformed: usize,
+}
+
 fn dedup_cmd(
     file: &PathBuf,
     field: &str,
@@ -206,43 +233,23 @@ fn dedup_cmd(
     removed: Option<PathBuf>,
 ) -> Result<()> {
     let start = Instant::now();
-    let records = read(file)?;
-    let malformed = records.iter().filter(|r| r.value.is_err()).count();
-    let usable: Vec<&Record> = records.iter().filter(|r| r.value.is_ok()).collect();
-
-    // Records missing the field get a unique placeholder so they're kept.
-    let texts: Vec<String> = usable
-        .iter()
-        .map(|r| {
-            r.value
-                .as_ref()
-                .ok()
-                .and_then(|v| jsonl::get_text(v, field))
-                .unwrap_or_else(|| format!("\u{0}missing:{}", r.line))
-        })
-        .collect();
-    let missing = texts.iter().filter(|t| t.starts_with('\u{0}')).count();
-    let result = match &near {
-        Some(opts) => dedup::near(&texts, opts),
-        None => dedup::exact(&texts),
-    };
-
     let mut out = writer(&output)?;
     let mut rem = match &removed {
         Some(_) => Some(writer(&removed)?),
         None => None,
     };
-    for (i, r) in usable.iter().enumerate() {
-        if result.keep[i] {
-            writeln!(out, "{}", r.raw)?;
-        } else if let Some(rem) = rem.as_mut() {
-            let mut v = r.value.clone().unwrap_or_default();
-            if let Some(obj) = v.as_object_mut() {
-                obj.insert("_dup_of".into(), usable[result.cluster[i]].line.into());
-            }
-            writeln!(rem, "{}", serde_json::to_string(&v)?)?;
-        }
+    // Two passes over a regular file keep memory to one batch plus a
+    // signature (or hash) per record. Pipes can't be re-read, so they're
+    // deduped in memory.
+    let is_file = std::fs::metadata(file)
+        .map(|m| m.is_file())
+        .unwrap_or(false);
+    let stats = if is_file {
+        dedup_streaming(file, field, near.as_ref(), &mut out, rem.as_mut())
+    } else {
+        dedup_in_memory(file, field, near.as_ref(), &mut out, rem.as_mut())
     }
+    .with_context(|| format!("deduplicating {}", file.display()))?;
     out.flush()?;
     if let Some(mut rem) = rem {
         rem.flush()?;
@@ -252,18 +259,119 @@ fn dedup_cmd(
         Some(o) => format!("near (threshold {})", o.threshold),
         None => "exact".to_string(),
     };
-    let pct = 100.0 * result.removed() as f64 / usable.len().max(1) as f64;
+    let pct = 100.0 * stats.removed as f64 / stats.usable.max(1) as f64;
     eprintln!(
         "seam: {} records · {} duplicates removed ({:.1}%, {mode}) · {} kept · {} missing '{field}' · {} malformed skipped · {:.2}s",
-        usable.len(),
-        result.removed(),
+        stats.usable,
+        stats.removed,
         pct,
-        usable.len() - result.removed(),
-        missing,
-        malformed,
+        stats.usable - stats.removed,
+        stats.missing,
+        stats.malformed,
         start.elapsed().as_secs_f64()
     );
     Ok(())
+}
+
+/// Write a removed record with `_dup_of` set to the line it duplicates.
+fn write_removed(rem: &mut dyn Write, raw: &str, dup_of: usize) -> Result<()> {
+    let mut v: serde_json::Value = serde_json::from_str(raw).unwrap_or_default();
+    if let Some(obj) = v.as_object_mut() {
+        obj.insert("_dup_of".into(), dup_of.into());
+    }
+    writeln!(rem, "{}", serde_json::to_string(&v)?)?;
+    Ok(())
+}
+
+fn dedup_streaming(
+    file: &PathBuf,
+    field: &str,
+    near: Option<&NearOptions>,
+    out: &mut dyn Write,
+    mut rem: Option<&mut Box<dyn Write>>,
+) -> Result<DedupStats> {
+    // Pass 1: line number plus hash or signature of every usable record.
+    let hasher = near.map(|o| dedup::MinHasher::new(o.num_perm, o.shingle, o.seed));
+    let (mut lines, mut hashes, mut sigs) = (Vec::new(), Vec::new(), Vec::new());
+    let (mut missing, mut malformed) = (0, 0);
+    jsonl::for_each_batch(file, batch_bytes(), |records| {
+        let usable: Vec<&Record> = records.iter().filter(|r| r.value.is_ok()).collect();
+        malformed += records.len() - usable.len();
+        let texts: Vec<String> = usable.iter().map(|r| dedup_text(r, field)).collect();
+        missing += texts.iter().filter(|t| t.starts_with('\u{0}')).count();
+        match &hasher {
+            Some(h) => sigs.extend(h.signatures(&texts)),
+            None => hashes.extend(dedup::exact_hashes(&texts)),
+        }
+        lines.extend(usable.iter().map(|r| r.line));
+        Ok(())
+    })?;
+    let result = match near {
+        Some(opts) => dedup::near_from_signatures(&sigs, opts),
+        None => dedup::exact_from_hashes(&hashes),
+    };
+    drop(sigs);
+    drop(hashes);
+
+    // Pass 2: copy kept lines through verbatim.
+    let mut next = 0;
+    jsonl::for_each_line(file, |line, raw| {
+        if lines.get(next) != Some(&line) {
+            return Ok(());
+        }
+        let i = next;
+        next += 1;
+        let res = if result.keep[i] {
+            writeln!(out, "{raw}").map_err(Into::into)
+        } else if let Some(rem) = rem.as_mut() {
+            write_removed(rem.as_mut(), raw, lines[result.cluster[i]])
+        } else {
+            Ok(())
+        };
+        res.map_err(|e| seam_core::Error::Invalid(e.to_string()))
+    })?;
+    anyhow::ensure!(
+        next == lines.len(),
+        "{} changed while it was being deduplicated",
+        file.display()
+    );
+    Ok(DedupStats {
+        usable: lines.len(),
+        removed: result.removed(),
+        missing,
+        malformed,
+    })
+}
+
+fn dedup_in_memory(
+    file: &PathBuf,
+    field: &str,
+    near: Option<&NearOptions>,
+    out: &mut dyn Write,
+    mut rem: Option<&mut Box<dyn Write>>,
+) -> Result<DedupStats> {
+    let records = read(file)?;
+    let malformed = records.iter().filter(|r| r.value.is_err()).count();
+    let usable: Vec<&Record> = records.iter().filter(|r| r.value.is_ok()).collect();
+    let texts: Vec<String> = usable.iter().map(|r| dedup_text(r, field)).collect();
+    let missing = texts.iter().filter(|t| t.starts_with('\u{0}')).count();
+    let result = match near {
+        Some(opts) => dedup::near(&texts, opts),
+        None => dedup::exact(&texts),
+    };
+    for (i, r) in usable.iter().enumerate() {
+        if result.keep[i] {
+            writeln!(out, "{}", r.raw)?;
+        } else if let Some(rem) = rem.as_mut() {
+            write_removed(rem.as_mut(), &r.raw, usable[result.cluster[i]].line)?;
+        }
+    }
+    Ok(DedupStats {
+        usable: usable.len(),
+        removed: result.removed(),
+        missing,
+        malformed,
+    })
 }
 
 fn fmt_dist(d: &Option<Dist>) -> String {

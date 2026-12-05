@@ -112,3 +112,88 @@ fn tokens_requires_output_for_filtering() {
     assert_ne!(code, 0);
     assert!(stderr.contains("pass -o"));
 }
+
+/// Streaming dedup (a regular file, read in tiny batches) must match the
+/// in-memory path (a pipe), kept and removed output alike.
+#[cfg(unix)]
+#[test]
+fn streaming_dedup_matches_in_memory() {
+    use std::io::Write;
+    use std::process::Stdio;
+
+    let dir = std::env::temp_dir().join(format!("seam-stream-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    // Duplicates, near-duplicates, blank lines, malformed JSON and a
+    // record missing the field, spread across many batches.
+    let mut data = String::new();
+    for i in 0..300 {
+        match i % 7 {
+            0 => data.push_str(&format!(
+                "{{\"text\": \"record {} alpha beta gamma delta\"}}\n",
+                i / 3
+            )),
+            1 => data.push_str("{\"text\": \"the same text every time\"}\n"),
+            2 => data.push('\n'),
+            3 => data.push_str("{broken\n"),
+            4 => data.push_str("{\"other\": 1}\n"),
+            5 => data.push_str(&format!(
+                "{{\"text\": \"Record {}, alpha beta gamma delta!\"}}\n",
+                i / 5
+            )),
+            _ => data.push_str(&format!(
+                "{{\"text\": \"unique {i} words here and there\"}}\n"
+            )),
+        }
+    }
+    let input = dir.join("in.jsonl");
+    std::fs::write(&input, &data).unwrap();
+
+    for extra in [
+        &[][..],
+        &["--near", "--threshold", "0.5", "--ngram", "2"][..],
+    ] {
+        let run = |stream: bool| -> (String, String) {
+            let removed = dir.join(format!("removed-{stream}.jsonl"));
+            let mut args = vec![
+                "dedup".to_string(),
+                if stream {
+                    input.to_str().unwrap().to_string()
+                } else {
+                    "/dev/stdin".to_string()
+                },
+                "--removed".to_string(),
+                removed.to_str().unwrap().to_string(),
+            ];
+            args.extend(extra.iter().map(|s| s.to_string()));
+            let mut child = Command::new(env!("CARGO_BIN_EXE_seam"))
+                .args(&args)
+                .env("SEAM_BATCH_BYTES", "100")
+                .stdin(Stdio::piped())
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
+                .unwrap();
+            let mut stdin = child.stdin.take().unwrap();
+            if !stream {
+                stdin.write_all(data.as_bytes()).unwrap();
+            }
+            drop(stdin);
+            let out = child.wait_with_output().unwrap();
+            assert!(
+                out.status.success(),
+                "{}",
+                String::from_utf8_lossy(&out.stderr)
+            );
+            (
+                String::from_utf8(out.stdout).unwrap(),
+                std::fs::read_to_string(removed).unwrap(),
+            )
+        };
+        let (kept_s, removed_s) = run(true);
+        let (kept_m, removed_m) = run(false);
+        assert!(!removed_s.is_empty(), "test data should contain duplicates");
+        assert_eq!(kept_s, kept_m, "kept output differs ({extra:?})");
+        assert_eq!(removed_s, removed_m, "removed output differs ({extra:?})");
+    }
+    std::fs::remove_dir_all(dir).ok();
+}

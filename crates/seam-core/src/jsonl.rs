@@ -1,5 +1,7 @@
 //! JSONL reading and field access.
 
+use std::fs::File;
+use std::io::{BufRead, BufReader};
 use std::path::Path;
 
 use rayon::prelude::*;
@@ -28,11 +30,16 @@ pub fn read_path(path: impl AsRef<Path>) -> Result<Vec<Record>> {
 
 /// Parse JSONL content held in memory.
 pub fn parse_str(content: &str) -> Vec<Record> {
+    parse_str_from(content, 1)
+}
+
+/// Parse JSONL content whose first line is line `first_line` of a larger file.
+pub fn parse_str_from(content: &str, first_line: usize) -> Vec<Record> {
     let lines: Vec<(usize, &str)> = content
         .lines()
         .enumerate()
         .filter(|(_, l)| !l.trim().is_empty())
-        .map(|(i, l)| (i + 1, l))
+        .map(|(i, l)| (i + first_line, l))
         .collect();
     lines
         .par_iter()
@@ -42,6 +49,54 @@ pub fn parse_str(content: &str) -> Vec<Record> {
             value: serde_json::from_str(raw).map_err(|e| e.to_string()),
         })
         .collect()
+}
+
+/// Read a JSONL file in batches of about `batch_bytes`, calling `f` with
+/// each batch's records (parsed in parallel, line numbers file-wide).
+/// Memory stays at about one batch, whatever the file size.
+pub fn for_each_batch<F>(path: impl AsRef<Path>, batch_bytes: usize, mut f: F) -> Result<()>
+where
+    F: FnMut(Vec<Record>) -> Result<()>,
+{
+    let mut reader = BufReader::with_capacity(1 << 20, File::open(path)?);
+    let mut buf = String::new();
+    let mut first_line = 1;
+    loop {
+        buf.clear();
+        let mut lines = 0;
+        while buf.len() < batch_bytes.max(1) {
+            if reader.read_line(&mut buf)? == 0 {
+                break;
+            }
+            lines += 1;
+        }
+        if lines == 0 {
+            return Ok(());
+        }
+        f(parse_str_from(&buf, first_line))?;
+        first_line += lines;
+    }
+}
+
+/// Call `f(line_number, line)` for every line of a file, blank ones
+/// included, without the line ending. Numbering matches [`read_path`].
+pub fn for_each_line<F>(path: impl AsRef<Path>, mut f: F) -> Result<()>
+where
+    F: FnMut(usize, &str) -> Result<()>,
+{
+    let mut reader = BufReader::with_capacity(1 << 20, File::open(path)?);
+    let mut buf = String::new();
+    let mut line = 0;
+    loop {
+        buf.clear();
+        if reader.read_line(&mut buf)? == 0 {
+            return Ok(());
+        }
+        line += 1;
+        let text = buf.strip_suffix('\n').unwrap_or(&buf);
+        let text = text.strip_suffix('\r').unwrap_or(text);
+        f(line, text)?;
+    }
 }
 
 /// Look up a field by path.
