@@ -54,11 +54,18 @@ Both runs find the same results: seam caught 99.9% of planted one-word-edit dupl
 
 ## Install
 
+```bash
+pip install seam-data        # Python package, imported as `seam`
+cargo install seam-data     # the `seam` CLI
+```
+
+Prebuilt `seam` binaries for Linux, macOS and Windows are attached to each [GitHub release](https://github.com/yksanjo/seam/releases). Wheels are abi3, so one wheel covers Python 3.9+.
+
 From source (needs Rust 1.80+):
 
 ```bash
-pip install maturin && maturin develop --release   # Python package `seam` (distribution name seam-data)
-cargo install --path crates/seam-cli               # the `seam` CLI
+pip install maturin && maturin develop --release
+cargo install --path crates/seam-cli
 ```
 
 ## Python API
@@ -77,7 +84,7 @@ seam.stats(path, encoding="approx")                  # -> stats dict
 ## Rust API
 
 ```rust
-use seam_core::{dedup, jsonl, tokens::Tokenizer, validate::Schema};
+use seam_data_core::{dedup, jsonl, tokens::Tokenizer, validate::Schema};
 
 let records = jsonl::read_path("train.jsonl")?;
 let report = Schema::parse(&schema_json)?.validate(&records, 3);

@@ -1,11 +1,14 @@
 [package]
-name = "seam-core"
+name = "seam-data-core"
 description = "Dataset hygiene for LLM pipelines: JSONL validation, exact and near-duplicate removal, token stats"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
 repository.workspace = true
 rust-version.workspace = true
+readme = "../../README.md"
+keywords = ["llm","jsonl","dedup","dataset","minhash"]
+categories = ["text-processing","command-line-utilities"]
 
 [dependencies]
 jsonschema.workspace = true
